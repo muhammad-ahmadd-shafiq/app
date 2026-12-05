@@ -125,7 +125,7 @@ jobs:
       - name: Build images
         run: |
           for svc in api frontend; do   # ADJUST build contexts
-            docker build -t "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" "./services/${svc}"
+            docker build --pull -t "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" "./services/${svc}"
           done
 
       # Stage names start with "trivy" so the scoring policy matches them.
