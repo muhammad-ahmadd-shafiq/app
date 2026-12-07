@@ -139,8 +139,10 @@ jobs:
 
       - name: Build images
         run: |
-          for svc in api frontend; do   # ADJUST build contexts
-            docker build -t "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" "./services/${svc}"
+          for svc in api frontend; do
+            docker build --pull \
+              -t "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" \
+              "./services/${svc}"
           done
 
       - name: Scan images with Trivy (report only)
