@@ -1,9 +1,8 @@
-
 name: secure-pipeline
 
 on:
   push:
-    branches: ["**"]
+    branches-ignore: ["attack/**"]
   workflow_dispatch:
     inputs:
       gates_enforce:
@@ -11,12 +10,18 @@ on:
         type: choice
         options: ["true", "false"]
         default: "true"
+      gate_mode:
+        description: "hybrid = score plus hard blockers, strict = any failed or warned scan blocks"
+        type: choice
+        options: ["hybrid", "strict"]
+        default: "hybrid"
 
 permissions:
   contents: read
 
 env:
   ENFORCE: ${{ inputs.gates_enforce || 'true' }}
+  GATE_MODE: ${{ inputs.gate_mode || 'hybrid' }}
   DASHBOARD_URL: ${{ vars.DASHBOARD_URL }}
   IMAGE_OWNER: muhammad-ahmadd-shafiq
   GITOPS_REPO: muhammad-ahmadd-shafiq/gitops-config
@@ -161,7 +166,7 @@ jobs:
               "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}"
           done
 
-      # NEW: RECORD IMMUTABLE IMAGE DIGESTS
+      # RECORD IMMUTABLE IMAGE DIGESTS
       - name: Record image digests
         id: digests
         run: |
@@ -239,17 +244,20 @@ jobs:
           set -euo pipefail
 
           RESULT=$(curl -sf -X POST \
-            "${DASHBOARD_URL}/api/builds/run/${GITHUB_RUN_ID}/score" \
+            "${DASHBOARD_URL}/api/builds/run/${GITHUB_RUN_ID}/score?mode=${GATE_MODE}" \
             -H "X-API-Key: ${DASHBOARD_API_KEY}")
 
           echo "$RESULT"
 
           VERDICT=$(echo "$RESULT" | jq -r .verdict)
 
-          if [[ "$VERDICT" != "pass" && "$VERDICT" != "fail" ]]; then
-            echo "Invalid or missing dashboard verdict: $VERDICT"
-            exit 1
-          fi
+          case "$VERDICT" in
+            pass|warn|fail) ;;
+            *)
+              echo "Invalid or missing dashboard verdict: $VERDICT"
+              exit 1
+              ;;
+          esac
 
           echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
 
@@ -272,7 +280,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
-      # UPDATED: DEPLOY USING IMMUTABLE DIGESTS
+      # DEPLOY USING IMMUTABLE DIGESTS
       - name: Update image digests in gitops-config
         env:
           GITOPS_DEPLOY_KEY: ${{ secrets.GITOPS_DEPLOY_KEY }}
