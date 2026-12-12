@@ -115,10 +115,41 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------
+  # EARLY GATE (attack branches only): stop before the slow build
+  # ---------------------------------------------------------------
+  precheck:
+    needs: [test, gitleaks, semgrep, trivy-fs]
+    runs-on: [self-hosted, lab]
+    env:
+      DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
+    steps:
+      - name: Early score gate
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF_NAME" != attack/* ]]; then
+            echo "Early gate only runs on attack branches, skipping"
+            exit 0
+          fi
+
+          RESULT=$(curl -sf -X POST \
+            "${DASHBOARD_URL}/api/builds/run/${GITHUB_RUN_ID}/score?mode=${GATE_MODE}" \
+            -H "X-API-Key: ${DASHBOARD_API_KEY}")
+
+          echo "$RESULT"
+
+          VERDICT=$(echo "$RESULT" | jq -r .verdict)
+
+          if [ "$VERDICT" = "fail" ] && [ "$ENFORCE" = "true" ]; then
+            echo "Early gate: blocked before build"
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------
   # BUILD, IMAGE SCAN, PUSH AND SIGN
   # ---------------------------------------------------------------
   build:
-    needs: [test, gitleaks, semgrep, trivy-fs, sbom-source]
+    needs: [test, gitleaks, semgrep, trivy-fs, sbom-source, precheck]
     runs-on: [self-hosted, lab]
 
     outputs:
@@ -360,6 +391,7 @@ jobs:
       - semgrep
       - trivy-fs
       - sbom-source
+      - precheck
       - build
       - score
       - update-gitops
