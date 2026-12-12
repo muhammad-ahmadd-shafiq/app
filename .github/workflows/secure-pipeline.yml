@@ -145,7 +145,7 @@ jobs:
       - name: Build images
         run: |
           for svc in api frontend; do
-            docker build --pull \
+            docker build --pull --no-cache \
               -t "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" \
               "./services/${svc}"
           done
