@@ -94,6 +94,16 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: bash .github/scripts/trivy.sh fs . trivy-fs
+  dep-policy:
+    runs-on: [self-hosted, lab]
+    continue-on-error: true
+    env:
+      DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+
+      - run: bash .github/scripts/scan-deps.sh
+
 
   # ---------------------------------------------------------------
   # SOURCE SBOM
@@ -118,7 +128,7 @@ jobs:
   # EARLY GATE (attack branches only): stop before the slow build
   # ---------------------------------------------------------------
   precheck:
-    needs: [test, gitleaks, semgrep, trivy-fs]
+    needs: [test, gitleaks, semgrep, trivy-fs, dep-policy]
     runs-on: [self-hosted, lab]
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
@@ -149,7 +159,7 @@ jobs:
   # BUILD, IMAGE SCAN, PUSH AND SIGN
   # ---------------------------------------------------------------
   build:
-    needs: [test, gitleaks, semgrep, trivy-fs, sbom-source, precheck]
+    needs: [test, gitleaks, semgrep, trivy-fs, dep-policy, sbom-source, precheck]
     runs-on: [self-hosted, lab]
 
     outputs:
@@ -390,6 +400,7 @@ jobs:
       - gitleaks
       - semgrep
       - trivy-fs
+      - dep-policy
       - sbom-source
       - precheck
       - build
