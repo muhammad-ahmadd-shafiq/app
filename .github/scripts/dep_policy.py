@@ -13,6 +13,12 @@ NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
 def normalize(name):
     return re.sub(r"[-_.]+", "-", name).lower()
 
+def read_text(path):
+    raw = Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    return raw.decode("utf-8-sig", errors="ignore")
+
 
 def requirement_files(root):
     for p in sorted(root.rglob("requirements*.txt")):
@@ -22,7 +28,7 @@ def requirement_files(root):
 
 def parse(path):
     names = []
-    for raw in path.read_text(errors="ignore").splitlines():
+    for raw in read_text(path).splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line or line.startswith("-") or "://" in line:
             continue
@@ -37,7 +43,7 @@ def load_list(path):
     if not p.exists():
         return set()
     out = set()
-    for raw in p.read_text().splitlines():
+    for raw in read_text(p).splitlines():
         line = raw.split("#", 1)[0].strip()
         if line:
             out.add(normalize(line))
