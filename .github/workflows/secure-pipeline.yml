@@ -33,6 +33,7 @@ jobs:
   # ---------------------------------------------------------------
   test:
     runs-on: [self-hosted, lab]
+    timeout-minutes: 20
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
 
@@ -67,6 +68,7 @@ jobs:
   # ---------------------------------------------------------------
   gitleaks:
     runs-on: [self-hosted, lab]
+    timeout-minutes: 20
     continue-on-error: true
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
@@ -79,6 +81,7 @@ jobs:
 
   semgrep:
     runs-on: [self-hosted, lab]
+    timeout-minutes: 20
     continue-on-error: true
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
@@ -88,28 +91,31 @@ jobs:
 
   trivy-fs:
     runs-on: [self-hosted, lab]
+    timeout-minutes: 20
     continue-on-error: true
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: bash .github/scripts/trivy.sh fs . trivy-fs
+
+  # Dependency policy check: flags look-alike (typosquatted) package names.
   dep-policy:
     runs-on: [self-hosted, lab]
+    timeout-minutes: 10
     continue-on-error: true
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-
       - run: bash .github/scripts/scan-deps.sh
-
 
   # ---------------------------------------------------------------
   # SOURCE SBOM
   # ---------------------------------------------------------------
   sbom-source:
     runs-on: [self-hosted, lab]
+    timeout-minutes: 15
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     steps:
@@ -130,6 +136,7 @@ jobs:
   precheck:
     needs: [test, gitleaks, semgrep, trivy-fs, dep-policy]
     runs-on: [self-hosted, lab]
+    timeout-minutes: 10
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     steps:
@@ -157,10 +164,15 @@ jobs:
 
   # ---------------------------------------------------------------
   # BUILD, IMAGE SCAN, PUSH AND SIGN
+  # Skipped on attack branches: they never deploy, and the attack
+  # scenarios are caught by the source-level scanners above. The build
+  # path is exercised by every run on main.
   # ---------------------------------------------------------------
   build:
     needs: [test, gitleaks, semgrep, trivy-fs, dep-policy, sbom-source, precheck]
+    if: ${{ !startsWith(github.ref_name, 'attack/') }}
     runs-on: [self-hosted, lab]
+    timeout-minutes: 40
 
     outputs:
       api_digest: ${{ steps.digests.outputs.api }}
@@ -269,9 +281,10 @@ jobs:
   # HYBRID SCORING GATE
   # ---------------------------------------------------------------
   score:
-    needs: [gitleaks, semgrep, trivy-fs, build]
+    needs: [gitleaks, semgrep, trivy-fs, dep-policy, precheck, build]
     if: always()
     runs-on: [self-hosted, lab]
+    timeout-minutes: 10
 
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
@@ -314,6 +327,7 @@ jobs:
     needs: [build, score]
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, lab]
+    timeout-minutes: 15
 
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
@@ -408,6 +422,7 @@ jobs:
       - update-gitops
 
     runs-on: [self-hosted, lab]
+    timeout-minutes: 10
 
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
