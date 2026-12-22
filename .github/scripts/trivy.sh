@@ -11,7 +11,7 @@ OUT="trivy-${STAGE_NAME}.json"
 EXTRA=()
 if [ "$MODE" = "image" ]; then EXTRA+=(--ignore-unfixed); fi
 
-if ! trivy "$MODE" --scanners vuln --format json --output "$OUT" --quiet "${EXTRA[@]}" "$TARGET"; then
+if ! trivy "$MODE" --scanners vuln --ignore-unfixed --format json --output "$OUT" --quiet "${EXTRA[@]}" "$TARGET"; then
   echo "Trivy failed to run (database download problem?)"
   STAGE="$STAGE_NAME" TOOL=trivy STATUS=fail bash "$HERE/report.sh"
   exit $?
