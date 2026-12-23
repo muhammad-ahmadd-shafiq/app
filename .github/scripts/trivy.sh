@@ -8,11 +8,25 @@ MODE="$1"; TARGET="$2"; STAGE_NAME="$3"
 START=$(date +%s)
 OUT="trivy-${STAGE_NAME}.json"
 
+# Vulnerability DB: refresh at most every 12 hours, retry the download, and fall
+# back to the cached copy if the download fails. A flaky download must not look
+# like a failed scan.
+CACHE="${TRIVY_CACHE_DIR:-$HOME/.cache/trivy}"
+DB_FILE="$CACHE/db/trivy.db"
+if [ ! -f "$DB_FILE" ] || [ -n "$(find "$DB_FILE" -mmin +720 2>/dev/null)" ]; then
+  for attempt in 1 2 3; do
+    if trivy image --download-db-only --quiet; then break; fi
+    echo "Trivy DB download failed (attempt $attempt)"
+    sleep 15
+  done
+fi
+
 EXTRA=()
 if [ "$MODE" = "image" ]; then EXTRA+=(--ignore-unfixed); fi
+if [ -f "$DB_FILE" ]; then EXTRA+=(--skip-db-update); fi
 
 if ! trivy "$MODE" --scanners vuln --ignore-unfixed --format json --output "$OUT" --quiet "${EXTRA[@]}" "$TARGET"; then
-  echo "Trivy failed to run (database download problem?)"
+  echo "Trivy failed to run (no usable vulnerability database?)"
   STAGE="$STAGE_NAME" TOOL=trivy STATUS=fail bash "$HERE/report.sh"
   exit $?
 fi
