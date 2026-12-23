@@ -1,3 +1,4 @@
+
 # SecureGitOps pipeline (Phase 3: hybrid scoring gate).
 #
 # Hybrid behaviour:
@@ -14,6 +15,7 @@
 #   2. docker build contexts
 #   3. how you log in to GHCR
 #   4. the kustomize image names and path in the update-gitops job
+
 name: secure-pipeline
 
 on:
@@ -38,15 +40,18 @@ env:
   TRIVY_DB_REPOSITORY: mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
   TRIVY_TIMEOUT: 15m
 
-
 jobs:
-  # ---------------------------------------------------------------- tests
+
+  # ----------------------------------------------------------------
+  # TESTS
+  # ----------------------------------------------------------------
   test:
     runs-on: [self-hosted, lab]
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
       - name: Run tests
         run: |
           # ADJUST: copy your real test commands from baseline.yml
@@ -54,7 +59,12 @@ jobs:
             python3 -m venv .venv && . .venv/bin/activate
             pip install -q -r services/api/requirements.txt pytest
           fi
-          if [ -d services/api/tests ]; then pytest -q services/api/tests; else echo "No tests found, skipping"; fi
+          if [ -d services/api/tests ]; then
+            pytest -q services/api/tests
+          else
+            echo "No tests found, skipping"
+          fi
+
       - name: Report
         if: always()
         env:
@@ -64,7 +74,9 @@ jobs:
           REPORT_ONLY: "true"
         run: bash .github/scripts/report.sh
 
-  # ---------------------------------------------------------------- scans (run in parallel, report only)
+  # ----------------------------------------------------------------
+  # SCANS (RUN IN PARALLEL, REPORT ONLY)
+  # ----------------------------------------------------------------
   gitleaks:
     runs-on: [self-hosted, lab]
     env:
@@ -101,6 +113,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - run: bash .github/scripts/sbom.sh dir:. sbom-source
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -108,7 +121,9 @@ jobs:
           path: sbom-source.json
           if-no-files-found: ignore
 
-  # ---------------------------------------------------------------- build, scan image, push, sign
+  # ----------------------------------------------------------------
+  # BUILD, SCAN IMAGE, PUSH, SIGN
+  # ----------------------------------------------------------------
   build:
     needs: [test, gitleaks, semgrep, trivy-fs, sbom-source]
     runs-on: [self-hosted, lab]
@@ -117,21 +132,25 @@ jobs:
     permissions:
       contents: read
       packages: write
+
+    outputs:
+      api_digest: ${{ steps.digests.outputs.api_digest }}
+      frontend_digest: ${{ steps.digests.outputs.frontend_digest }}
+
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Log in to GHCR
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # ADJUST if your baseline uses a PAT secret
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build images
         run: |
-          for svc in api frontend; do   # ADJUST build contexts
+          for svc in api frontend; do
             docker build -t "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" "./services/${svc}"
           done
 
-      # Stage names start with "trivy" so the scoring policy matches them.
       - name: Scan images with Trivy (report only, the score job decides)
         run: |
           for svc in api frontend; do
@@ -145,6 +164,30 @@ jobs:
             docker push "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}"
           done
 
+      # Capture the immutable digests from the pushed images.
+      - name: Get pushed image digests
+        id: digests
+        run: |
+          set -euo pipefail
+
+          API_REF=$(docker inspect --format '{{index .RepoDigests 0}}' \
+            "ghcr.io/${IMAGE_OWNER}/target-api:${GITHUB_SHA}")
+
+          FRONTEND_REF=$(docker inspect --format '{{index .RepoDigests 0}}' \
+            "ghcr.io/${IMAGE_OWNER}/target-frontend:${GITHUB_SHA}")
+
+          API_DIGEST="${API_REF##*@}"
+          FRONTEND_DIGEST="${FRONTEND_REF##*@}"
+
+          [[ "$API_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$FRONTEND_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+          echo "API digest: $API_DIGEST"
+          echo "Frontend digest: $FRONTEND_DIGEST"
+
+          echo "api_digest=$API_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "frontend_digest=$FRONTEND_DIGEST" >> "$GITHUB_OUTPUT"
+
       - name: Sign images with Cosign
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
@@ -152,17 +195,26 @@ jobs:
         run: |
           START=$(date +%s)
           rc=0
+
           for svc in api frontend; do
-            REF=$(docker inspect --format '{{index .RepoDigests 0}}' "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}")
+            REF=$(docker inspect --format '{{index .RepoDigests 0}}' \
+              "ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}")
+
             cosign sign --yes --key env://COSIGN_PRIVATE_KEY --tlog-upload=false "$REF" || rc=1
           done
+
           if [ $rc -eq 0 ]; then S=pass; else S=fail; fi
-          STAGE=sign TOOL=cosign STATUS=$S REPORT_ONLY=true DURATION=$(( $(date +%s) - START )) bash .github/scripts/report.sh
+
+          STAGE=sign TOOL=cosign STATUS=$S REPORT_ONLY=true \
+            DURATION=$(( $(date +%s) - START )) \
+            bash .github/scripts/report.sh
 
       - name: SBOM of images
         run: |
           for svc in api frontend; do
-            bash .github/scripts/sbom.sh "docker:ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" "sbom-image-${svc}"
+            bash .github/scripts/sbom.sh \
+              "docker:ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}" \
+              "sbom-image-${svc}"
           done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -172,59 +224,152 @@ jobs:
           path: sbom-image-*.json
           if-no-files-found: ignore
 
-  # ---------------------------------------------------------------- score gate (hybrid)
+  # ----------------------------------------------------------------
+  # SCORE GATE (HYBRID)
+  # ----------------------------------------------------------------
   score:
     needs: [gitleaks, semgrep, trivy-fs, build]
     if: ${{ always() }}
     runs-on: [self-hosted, lab]
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
+
     outputs:
       verdict: ${{ steps.s.outputs.verdict }}
+
     steps:
       - id: s
         run: |
+          set -euo pipefail
+
           RESULT=$(curl -sf -X POST \
             "${DASHBOARD_URL}/api/builds/run/${GITHUB_RUN_ID}/score" \
             -H "X-API-Key: ${DASHBOARD_API_KEY}")
+
           echo "$RESULT"
+
           VERDICT=$(echo "$RESULT" | jq -r .verdict)
           echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
+
           if [ "$VERDICT" = "fail" ] && [ "$ENFORCE" = "true" ]; then
             echo "Build blocked by score gate"
             exit 1
           fi
 
-  # ---------------------------------------------------------------- deploy (main branch only)
+  # ----------------------------------------------------------------
+  # DEPLOY (MAIN BRANCH ONLY)
+  # ----------------------------------------------------------------
   update-gitops:
     needs: [build, score]
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, lab]
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
+
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Update image tags in gitops-config
+
+      - name: Update image digests in gitops-config
         env:
           GITOPS_DEPLOY_KEY: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          API_DIGEST: ${{ needs.build.outputs.api_digest }}
+          FRONTEND_DIGEST: ${{ needs.build.outputs.frontend_digest }}
         run: |
           set -euo pipefail
-          # ADJUST: if your baseline update-gitops job works, keep yours and only keep the needs line above
-          KEY=$(mktemp); printf '%s\n' "$GITOPS_DEPLOY_KEY" > "$KEY"; chmod 600 "$KEY"
+
+          test -n "$API_DIGEST" && test -n "$FRONTEND_DIGEST"
+
+          KEY=$(mktemp)
+          trap 'rm -f "$KEY"' EXIT
+
+          printf '%s\n' "$GITOPS_DEPLOY_KEY" > "$KEY"
+          chmod 600 "$KEY"
+
           export GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
           rm -rf gitops-config
           git clone "git@github.com:${GITOPS_REPO}.git" gitops-config
+
           cd gitops-config/apps/target-app
-          for svc in api frontend; do
-            kustomize edit set image "ghcr.io/${IMAGE_OWNER}/target-${svc}=ghcr.io/${IMAGE_OWNER}/target-${svc}:${GITHUB_SHA}"
-          done
+
+          # Refuse to rewrite if images: is not the last block of the file.
+          if sed -n '/^images:/,$p' kustomization.yaml | tail -n +2 | grep -qE '^[A-Za-z]'; then
+            echo "images: is not the last block of kustomization.yaml, refusing to rewrite"
+            exit 1
+          fi
+
+          # Write the images block explicitly: digest only, never a tag.
+          sed -i '/^images:/,$d' kustomization.yaml
+
+          cat >> kustomization.yaml <<EOF
+          images:
+          - name: ghcr.io/${IMAGE_OWNER}/target-api
+            newName: ghcr.io/${IMAGE_OWNER}/target-api
+            digest: ${API_DIGEST}
+          - name: ghcr.io/${IMAGE_OWNER}/target-frontend
+            newName: ghcr.io/${IMAGE_OWNER}/target-frontend
+            digest: ${FRONTEND_DIGEST}
+          EOF
+
+          # Fail loudly unless the rendered manifests pin exactly these digests.
+          RENDERED=$(kustomize build .)
+
+          grep -qF "image: ghcr.io/${IMAGE_OWNER}/target-api@${API_DIGEST}" <<<"$RENDERED"
+          grep -qF "image: ghcr.io/${IMAGE_OWNER}/target-frontend@${FRONTEND_DIGEST}" <<<"$RENDERED"
+
+          if grep -qE "image: ghcr.io/${IMAGE_OWNER}/target-(api|frontend):" <<<"$RENDERED"; then
+            echo "A tag-only image reference is still rendered, refusing to deploy"
+            exit 1
+          fi
+
           cd ../..
+
           git config user.name "secure-pipeline"
           git config user.email "pipeline@users.noreply.github.com"
+
           git add -A
-          git commit -m "deploy: ${GITHUB_SHA::7} from app repo" || echo "No changes to commit"
-          git push origin HEAD:main
-          rm -f "$KEY"
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "deploy: ${GITHUB_SHA::7} from app repo"
+            git push origin HEAD:main
+
+            GITOPS_SHA=$(git rev-parse HEAD)
+
+            BODY=$(jq -n \
+              --arg g "$GITOPS_SHA" \
+              --arg c "$GITHUB_SHA" \
+              --arg r "$GITHUB_RUN_ID" \
+              --arg a "$API_DIGEST" \
+              --arg f "$FRONTEND_DIGEST" \
+              '{gitops_commit:$g,commit_sha:$c,run_id:$r,api_digest:$a,frontend_digest:$f}')
+
+            LINKED=false
+
+            for attempt in 1 2 3; do
+              HTTP=$(curl -s -o "${RUNNER_TEMP:-/tmp}/link.out" -w '%{http_code}' -X POST \
+                "${DASHBOARD_URL}/api/argo/gitops-commits" \
+                -H "Content-Type: application/json" \
+                -H "X-API-Key: ${DASHBOARD_API_KEY}" \
+                -d "$BODY") || HTTP=000
+
+              echo "Dashboard link report, attempt ${attempt}: HTTP ${HTTP}"
+
+              if [ "${HTTP:0:1}" = "2" ]; then
+                LINKED=true
+                break
+              fi
+
+              cat "${RUNNER_TEMP:-/tmp}/link.out" 2>/dev/null || true
+              sleep 5
+            done
+
+            if [ "$LINKED" != "true" ]; then
+              echo "::warning::Dashboard link report failed after 3 attempts"
+            fi
+          fi
+
       - name: Report
         if: always()
         env:
@@ -234,15 +379,19 @@ jobs:
           REPORT_ONLY: "true"
         run: bash .github/scripts/report.sh
 
-  # ---------------------------------------------------------------- overall result
+  # ----------------------------------------------------------------
+  # OVERALL RESULT
+  # ----------------------------------------------------------------
   finalize:
     if: always()
     needs: [test, gitleaks, semgrep, trivy-fs, sbom-source, build, score, update-gitops]
     runs-on: [self-hosted, lab]
     env:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
+
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
       - name: Report pipeline result
         env:
           STAGE: pipeline
