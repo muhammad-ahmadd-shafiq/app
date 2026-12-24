@@ -108,6 +108,12 @@ jobs:
       DASHBOARD_API_KEY: ${{ secrets.DASHBOARD_API_KEY }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Load dependency policy from main
+        run: |
+          git fetch --depth=1 origin main
+          rm -rf .github/policy .github/scripts
+          git checkout FETCH_HEAD -- .github/policy .github/scripts
+
       - run: bash .github/scripts/scan-deps.sh
 
   # ---------------------------------------------------------------
